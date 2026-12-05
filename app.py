@@ -1,12 +1,12 @@
 """
 TA-09 Praktikum Pemodelan dan Simulasi
-Simulator Pertumbuhan Penduduk Indonesia 1960-2018 dengan Metode Euler
+Simulator Pertumbuhan Penduduk Indonesia 1960-2017 dengan Metode Euler
 Model: Logistik  dP/dt = r*P*(1 - P/K)   dan pembanding Malthus  dP/dt = r*P
 Satuan populasi: juta jiwa. Satuan waktu: tahun sejak 1960.
 """
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
+import altair as alt
 import streamlit as st
 
 st.set_page_config(page_title="Simulator Penduduk Indonesia (Euler)", layout="wide")
@@ -103,7 +103,7 @@ def cari_parameter_terbaik(t_data, p_data):
 # ----------------------------------------------------------------------
 # 6. ANTARMUKA STREAMLIT
 # ----------------------------------------------------------------------
-st.title("Simulator Pertumbuhan Penduduk Indonesia (1960-2018)")
+st.title("Simulator Pertumbuhan Penduduk Indonesia (1960-2017)")
 st.caption("Metode Euler untuk model Logistik dan Malthus | Praktikum Pemodelan dan Simulasi - TA-09")
 
 try:
@@ -147,21 +147,25 @@ kol[1].metric("RMSE Logistik", f"{np.sqrt(mse_log):,.2f} juta")
 kol[2].metric("MSE Malthus", f"{mse_mal:,.2f}")
 kol[3].metric("RMSE Malthus", f"{np.sqrt(mse_mal):,.2f} juta")
 
-# ---- Grafik: data asli vs simulasi Euler ----
-fig, ax = plt.subplots(figsize=(11, 5.5))
-ax.plot(df["year"], df["pop_juta"], "ko", markersize=4, label="Data asli (World Bank/Kaggle)")
+# ---- Grafik: data asli vs simulasi Euler (Altair, sudah termasuk dalam Streamlit) ----
+bagian = [pd.DataFrame({"Tahun": df["year"], "Populasi": df["pop_juta"], "Seri": "Data asli"})]
 if model_pilihan in ("Logistik", "Keduanya"):
-    ax.plot(tahun0 + t_log, P_log, "r-", linewidth=2, label=f"Euler Logistik (r={r:.4f}, K={K:.0f}, h={h})")
+    bagian.append(pd.DataFrame({"Tahun": tahun0 + t_log, "Populasi": P_log,
+                                "Seri": f"Euler Logistik (r={r:.4f}, K={K:.0f}, h={h})"}))
 if model_pilihan in ("Malthus", "Keduanya"):
-    ax.plot(tahun0 + t_mal, P_mal, "b--", linewidth=2, label=f"Euler Malthus (r={r_mal:.4f}, h={h})")
-if proyeksi > 0:
-    ax.axvline(tahun0 + durasi_data, color="gray", linestyle=":", label="Akhir data")
-ax.set_xlabel("Tahun")
-ax.set_ylabel("Jumlah penduduk (juta jiwa)")
-ax.set_title("Data Asli vs Simulasi Metode Euler - Penduduk Indonesia")
-ax.grid(True, alpha=0.4)
-ax.legend()
-st.pyplot(fig)
+    bagian.append(pd.DataFrame({"Tahun": tahun0 + t_mal, "Populasi": P_mal,
+                                "Seri": f"Euler Malthus (r={r_mal:.4f}, h={h})"}))
+long_df = pd.concat(bagian, ignore_index=True)
+
+dasar = alt.Chart(long_df).encode(
+    x=alt.X("Tahun:Q", axis=alt.Axis(format="d"), scale=alt.Scale(zero=False)),
+    y=alt.Y("Populasi:Q", title="Jumlah penduduk (juta jiwa)", scale=alt.Scale(zero=False)),
+    color=alt.Color("Seri:N", legend=alt.Legend(orient="bottom", title=None)),
+    tooltip=["Seri", "Tahun", alt.Tooltip("Populasi:Q", format=".2f")],
+)
+garis = dasar.mark_line(strokeWidth=2.5).transform_filter(alt.datum.Seri != "Data asli")
+titik = dasar.mark_point(filled=True, size=40).transform_filter(alt.datum.Seri == "Data asli")
+st.altair_chart((garis + titik).properties(height=450, title="Data Asli vs Simulasi Metode Euler - Penduduk Indonesia"))
 
 # ---- Tabel ringkas ----
 with st.expander("Lihat tabel data vs simulasi pada tahun data"):
