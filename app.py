@@ -69,6 +69,7 @@ def hitung_mse(t_sim, y_sim, t_data, y_data):
     )
 
 
+
 # ==========================================================
 # 5. MEMBACA DATASET
 # ==========================================================
@@ -78,65 +79,53 @@ def load_data():
 
     df = pd.read_csv("population_total_long.csv")
 
+    # Rapikan nama kolom
     df.columns = df.columns.str.strip()
 
-    # Menyesuaikan nama kolom dataset
-    aliases = {
-        "Entity": "country",
-        "Country": "country",
-        "Year": "year",
-        "Population": "count",
-        "Population (historical)": "count"
-    }
+    # Sesuaikan nama kolom dataset
+    df = df.rename(columns={
+        "Country Name": "country",
+        "Count": "count"
+    })
 
-    df = df.rename(columns=aliases)
-
-    # Memastikan kolom tersedia
+    # Pastikan kolom tersedia
     required = ["country", "year", "count"]
 
     if not all(col in df.columns for col in required):
         raise ValueError(
-            f"Kolom dataset tidak sesuai. "
-            f"Kolom ditemukan: {list(df.columns)}"
+            f"Kolom dataset tidak sesuai: {list(df.columns)}"
         )
 
-    # Mengambil data Indonesia
+    # Ambil data Indonesia
     df = df[
         df["country"].astype(str).str.strip() == "Indonesia"
     ].copy()
 
-    # Mengubah tipe data
-    df["year"] = pd.to_numeric(
-        df["year"], errors="coerce"
-    )
-
-    df["count"] = pd.to_numeric(
-        df["count"], errors="coerce"
-    )
+    # Konversi angka
+    df["year"] = pd.to_numeric(df["year"], errors="coerce")
+    df["count"] = pd.to_numeric(df["count"], errors="coerce")
 
     df = df.dropna(subset=["year", "count"])
 
-    # Mengambil data tahun 1960-2017
+    # Ambil periode 1960-2017
     df = df[
         (df["year"] >= 1960) &
         (df["year"] <= 2017)
     ]
 
+    # Urutkan tahun
     df = df.sort_values("year").reset_index(drop=True)
 
     if df.empty:
-        raise ValueError(
-            "Data Indonesia tahun 1960-2017 tidak ditemukan."
-        )
+        raise ValueError("Data Indonesia 1960-2017 tidak ditemukan.")
 
-    # Mengubah populasi menjadi juta jiwa
+    # Konversi ke juta jiwa
     df["pop_juta"] = df["count"] / 1_000_000
 
-    # Waktu dimulai dari tahun 1960
+    # Waktu sejak tahun pertama
     df["t"] = df["year"] - df["year"].iloc[0]
 
     return df
-
 
 # ==========================================================
 # 6. ESTIMASI PARAMETER TERBAIK
