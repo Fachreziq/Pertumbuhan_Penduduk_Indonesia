@@ -1,545 +1,200 @@
-
 """
 TA-09 Praktikum Pemodelan dan Simulasi
-Simulator Pertumbuhan Penduduk Indonesia 1960-2017
-Metode Euler: Model Logistik dan Malthus
-Satuan populasi: juta jiwa
+Simulator Pertumbuhan Penduduk Indonesia 1960-2017 dengan Metode Euler
+Model: Logistik  dP/dt = r*P*(1 - P/K)   dan pembanding Malthus  dP/dt = r*P
+Satuan populasi: juta jiwa. Satuan waktu: tahun sejak 1960.
 """
-
 import numpy as np
 import pandas as pd
 import altair as alt
 import streamlit as st
 
-
-# ==========================================================
-# 1. KONFIGURASI HALAMAN
-# ==========================================================
-
-st.set_page_config(
-    page_title="Simulator Penduduk Indonesia",
-    page_icon="📊",
-    layout="wide"
-)
+st.set_page_config(page_title="Simulator Penduduk Indonesia (Euler)", layout="wide")
 
 
-# ==========================================================
-# 2. MODEL PERTUMBUHAN PENDUDUK
-# ==========================================================
-
+# ----------------------------------------------------------------------
+# 1. MODEL (fungsi slope f(t, y) = dy/dt)
+# ----------------------------------------------------------------------
 def f_logistik(t, P, r, K):
+    """dP/dt = r * P * (1 - P/K)"""
     return r * P * (1 - P / K)
 
 
 def f_malthus(t, P, r):
+    """dP/dt = r * P"""
     return r * P
 
 
-# ==========================================================
-# 3. METODE EULER
-# ==========================================================
-
+# ----------------------------------------------------------------------
+# 2. METODE EULER (murni, tanpa library solver ODE)
+# ----------------------------------------------------------------------
 def euler_method(func, t0, y0, h, durasi, params):
-
+    """
+    Input : func   = fungsi slope f(t, y, *params)
+            t0     = waktu awal
+            y0     = nilai awal
+            h      = step size
+            durasi = lama simulasi (tahun)
+            params = tuple parameter model
+    Proses: y_{n+1} = y_n + h * f(t_n, y_n)
+    Output: array waktu dan array hasil prediksi
+    """
     n_langkah = int(np.ceil(durasi / h - 1e-9))
-
     t = t0 + h * np.arange(n_langkah + 1)
     y = np.zeros(n_langkah + 1)
-
     y[0] = y0
-
     for i in range(n_langkah):
-        y[i + 1] = y[i] + h * func(
-            t[i], y[i], *params
-        )
-
+        y[i + 1] = y[i] + h * func(t[i], y[i], *params)
     return t, y
 
 
-# ==========================================================
-# 4. PERHITUNGAN ERROR
-# ==========================================================
-
+# ----------------------------------------------------------------------
+# 3. METRIK ERROR
+# ----------------------------------------------------------------------
 def hitung_mse(t_sim, y_sim, t_data, y_data):
-
-    y_prediksi = np.interp(t_data, t_sim, y_sim)
-
-    return float(
-        np.mean((y_data - y_prediksi) ** 2)
-    )
+    """MSE antara data asli dan simulasi pada tahun-tahun data
+    (simulasi diinterpolasi linear bila h != 1)."""
+    y_pada_data = np.interp(t_data, t_sim, y_sim)
+    return float(np.mean((y_data - y_pada_data) ** 2))
 
 
-
-# ==========================================================
-# 5. MEMBACA DATASET
-# ==========================================================
-
+# ----------------------------------------------------------------------
+# 4. LOAD DATA
+# ----------------------------------------------------------------------
 @st.cache_data
-def load_data():
+def load_data(path="dataset.csv"):
+    """Baca dataset dengan toleran terhadap nama kolom (huruf besar/kecil, spasi)
+    dan otomatis memfilter Indonesia bila ada kolom negara."""
+    df = pd.read_csv(path)
+    df.columns = df.columns.str.strip().str.lower().str.replace(" ", "_")
 
-    df = pd.read_csv("population_total_long.csv")
+    kolom_negara = [c for c in ("country_name", "country", "negara") if c in df.columns]
+    if kolom_negara:
+        df = df[df[kolom_negara[0]].astype(str).str.strip().str.lower() == "indonesia"]
 
-    # Rapikan nama kolom
-    df.columns = df.columns.str.strip()
+    if not {"year", "count"}.issubset(df.columns):
+        raise ValueError(f"Kolom year/count tidak ditemukan. Kolom di file: {list(df.columns)}")
 
-    # Sesuaikan nama kolom dataset
-    df = df.rename(columns={
-        "Country Name": "country",
-        "Count": "count"
-    })
-
-    # Pastikan kolom tersedia
-    required = ["country", "year", "count"]
-
-    if not all(col in df.columns for col in required):
-        raise ValueError(
-            f"Kolom dataset tidak sesuai: {list(df.columns)}"
-        )
-
-    # Ambil data Indonesia
-    df = df[
-        df["country"].astype(str).str.strip() == "Indonesia"
-    ].copy()
-
-    # Konversi angka
-    df["year"] = pd.to_numeric(df["year"], errors="coerce")
-    df["count"] = pd.to_numeric(df["count"], errors="coerce")
-
-    df = df.dropna(subset=["year", "count"])
-
-    # Ambil periode 1960-2017
-    df = df[
-        (df["year"] >= 1960) &
-        (df["year"] <= 2017)
-    ]
-
-    # Urutkan tahun
-    df = df.sort_values("year").reset_index(drop=True)
-
+    df = df[["year", "count"]].apply(pd.to_numeric, errors="coerce").dropna()
     if df.empty:
-        raise ValueError("Data Indonesia 1960-2017 tidak ditemukan.")
-
-    # Konversi ke juta jiwa
-    df["pop_juta"] = df["count"] / 1_000_000
-
-    # Waktu sejak tahun pertama
+        raise ValueError("Data Indonesia tidak ditemukan di dataset.csv")
+    df = df.sort_values("year").reset_index(drop=True)
+    df["pop_juta"] = df["count"] / 1e6
     df["t"] = df["year"] - df["year"].iloc[0]
-
     return df
 
-# ==========================================================
-# 6. ESTIMASI PARAMETER TERBAIK
-# ==========================================================
 
+# ----------------------------------------------------------------------
+# 5. ESTIMASI PARAMETER AWAL (grid search sederhana, meminimalkan MSE)
+# ----------------------------------------------------------------------
 @st.cache_data
 def cari_parameter_terbaik(t_data, p_data):
-
     t_data = np.asarray(t_data)
     p_data = np.asarray(p_data)
-
-    P0 = p_data[0]
-    durasi = t_data[-1]
+    P0, durasi = p_data[0], t_data[-1]
 
     def grid(r_vals, K_vals):
-
         best = (np.inf, None, None)
-
         for K in K_vals:
             for r in r_vals:
-
-                t, y = euler_method(
-                    f_logistik,
-                    0,
-                    P0,
-                    1.0,
-                    durasi,
-                    (r, K)
-                )
-
-                mse = hitung_mse(
-                    t, y, t_data, p_data
-                )
-
-                if mse < best[0]:
-                    best = (mse, r, K)
-
+                t, y = euler_method(f_logistik, 0, P0, 1.0, durasi, (r, K))
+                m = hitung_mse(t, y, t_data, p_data)
+                if m < best[0]:
+                    best = (m, r, K)
         return best
 
-    # Pencarian parameter kasar
-    m, r, K = grid(
-        np.linspace(0.005, 0.10, 60),
-        np.linspace(p_data.max() * 1.02, 1500, 80)
-    )
+    # tahap kasar
+    m, r, K = grid(np.linspace(0.005, 0.10, 60), np.linspace(p_data.max() * 1.02, 1500, 80))
+    # tahap halus di sekitar hasil kasar
+    m, r, K = grid(np.linspace(max(r - 0.004, 0.001), r + 0.004, 40),
+                   np.linspace(max(K - 40, p_data.max() * 1.01), K + 40, 40))
 
-    # Pencarian parameter lebih detail
-    m, r, K = grid(
-        np.linspace(max(r - 0.004, 0.001), r + 0.004, 40),
-        np.linspace(
-            max(K - 40, p_data.max() * 1.01),
-            K + 40,
-            40
-        )
-    )
-
-    # Parameter model Malthus
-    r_malthus = float(
-        np.polyfit(t_data, np.log(p_data), 1)[0]
-    )
-
+    # Malthus: r dari regresi linear ln(P) terhadap t
+    r_malthus = float(np.polyfit(t_data, np.log(p_data), 1)[0])
     return float(r), float(K), r_malthus
 
 
-# ==========================================================
-# 7. TAMPILAN APLIKASI
-# ==========================================================
+# ----------------------------------------------------------------------
+# 6. ANTARMUKA STREAMLIT
+# ----------------------------------------------------------------------
+st.title("Simulator Pertumbuhan Penduduk Indonesia (1960-2017)")
+st.caption("Metode Euler untuk model Logistik dan Malthus | Praktikum Pemodelan dan Simulasi - TA-09")
 
-st.title("📊 Simulator Pertumbuhan Penduduk Indonesia")
-
-st.caption(
-    "Periode 1960-2017 | Metode Euler | "
-    "Model Logistik dan Malthus"
-)
-
-# Membaca dataset
 try:
-
     df = load_data()
-
 except FileNotFoundError:
-
-    st.error(
-        "File population_total_long.csv tidak ditemukan. "
-        "Pastikan file berada satu folder dengan app.py."
-    )
-
+    st.error("File dataset.csv tidak ditemukan. Jalankan notebook dahulu atau letakkan "
+             "dataset.csv (kolom: year, count) satu folder dengan app.py.")
     st.stop()
-
-except Exception as e:
-
-    st.error(f"Terjadi kesalahan membaca dataset: {e}")
-
+except ValueError as e:
+    st.error(f"Dataset tidak bisa dibaca: {e}")
     st.stop()
-
-
-# ==========================================================
-# 8. DATA AWAL DAN PARAMETER
-# ==========================================================
 
 tahun0 = int(df["year"].iloc[0])
-
 P0 = float(df["pop_juta"].iloc[0])
-
 durasi_data = float(df["t"].iloc[-1])
+r_opt, K_opt, r_mal_opt = cari_parameter_terbaik(df["t"].values, df["pop_juta"].values)
 
-r_opt, K_opt, r_mal_opt = cari_parameter_terbaik(
-    df["t"].values,
-    df["pop_juta"].values
-)
+# ---- Sidebar: input parameter ----
+st.sidebar.header("Parameter Simulasi")
+model_pilihan = st.sidebar.radio("Model", ["Logistik", "Malthus", "Keduanya"], index=2)
+r = st.sidebar.slider("Laju pertumbuhan r (per tahun)", 0.001, 0.100,
+                      float(round(r_opt, 4)), 0.0005, format="%.4f")
+K = st.sidebar.slider("Kapasitas dukung K (juta jiwa)", float(df["pop_juta"].max()),
+                      1500.0, float(round(K_opt, 1)), 5.0)
+r_mal = st.sidebar.slider("Laju Malthus r (per tahun)", 0.001, 0.100,
+                          float(round(r_mal_opt, 4)), 0.0005, format="%.4f")
+h = st.sidebar.select_slider("Step size h (tahun)", options=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0], value=1.0)
+proyeksi = st.sidebar.slider("Proyeksi ke depan (tahun setelah data)", 0, 50, 0)
+st.sidebar.info(f"Nilai awal P0 (tahun {tahun0}) = {P0:.2f} juta jiwa, diambil dari data.")
+st.sidebar.write(f"Parameter terbaik otomatis (Logistik, h=1): r = {r_opt:.4f}, K = {K_opt:.1f}")
 
-
-# ==========================================================
-# 9. SIDEBAR PARAMETER SIMULASI
-# ==========================================================
-
-st.sidebar.header("⚙️ Parameter Simulasi")
-
-model_pilihan = st.sidebar.radio(
-    "Pilih Model",
-    ["Logistik", "Malthus", "Keduanya"],
-    index=2
-)
-
-r = st.sidebar.slider(
-    "Laju pertumbuhan Logistik (r)",
-    0.001,
-    0.100,
-    float(round(r_opt, 4)),
-    0.0005,
-    format="%.4f"
-)
-
-K = st.sidebar.slider(
-    "Kapasitas dukung K (juta jiwa)",
-    float(df["pop_juta"].max()),
-    1500.0,
-    float(round(K_opt, 1)),
-    5.0
-)
-
-r_mal = st.sidebar.slider(
-    "Laju pertumbuhan Malthus (r)",
-    0.001,
-    0.100,
-    float(round(r_mal_opt, 4)),
-    0.0005,
-    format="%.4f"
-)
-
-h = st.sidebar.select_slider(
-    "Step Size (h)",
-    options=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0],
-    value=1.0
-)
-
-proyeksi = st.sidebar.slider(
-    "Proyeksi ke depan (tahun)",
-    0,
-    50,
-    0
-)
-
-st.sidebar.info(
-    f"Populasi awal tahun {tahun0}: "
-    f"{P0:.2f} juta jiwa"
-)
-
-st.sidebar.write(
-    f"Parameter Logistik otomatis: "
-    f"r = {r_opt:.4f}, K = {K_opt:.1f}"
-)
-
-
-# ==========================================================
-# 10. PROSES SIMULASI
-# ==========================================================
-
+# ---- Simulasi ----
 durasi_total = durasi_data + proyeksi
+t_log, P_log = euler_method(f_logistik, 0, P0, h, durasi_total, (r, K))
+t_mal, P_mal = euler_method(f_malthus, 0, P0, h, durasi_total, (r_mal,))
 
-t_log, P_log = euler_method(
-    f_logistik,
-    0,
-    P0,
-    h,
-    durasi_total,
-    (r, K)
-)
-
-t_mal, P_mal = euler_method(
-    f_malthus,
-    0,
-    P0,
-    h,
-    durasi_total,
-    (r_mal,)
-)
-
-
-# ==========================================================
-# 11. PERHITUNGAN MSE DAN RMSE
-# ==========================================================
-
-mse_log = hitung_mse(
-    t_log,
-    P_log,
-    df["t"].values,
-    df["pop_juta"].values
-)
-
-mse_mal = hitung_mse(
-    t_mal,
-    P_mal,
-    df["t"].values,
-    df["pop_juta"].values
-)
+# ---- Metrik error (real-time) ----
+mse_log = hitung_mse(t_log, P_log, df["t"].values, df["pop_juta"].values)
+mse_mal = hitung_mse(t_mal, P_mal, df["t"].values, df["pop_juta"].values)
 
 kol = st.columns(4)
+kol[0].metric("MSE Logistik", f"{mse_log:,.2f}")
+kol[1].metric("RMSE Logistik", f"{np.sqrt(mse_log):,.2f} juta")
+kol[2].metric("MSE Malthus", f"{mse_mal:,.2f}")
+kol[3].metric("RMSE Malthus", f"{np.sqrt(mse_mal):,.2f} juta")
 
-kol[0].metric(
-    "MSE Logistik",
-    f"{mse_log:,.2f}"
-)
-
-kol[1].metric(
-    "RMSE Logistik",
-    f"{np.sqrt(mse_log):,.2f} juta"
-)
-
-kol[2].metric(
-    "MSE Malthus",
-    f"{mse_mal:,.2f}"
-)
-
-kol[3].metric(
-    "RMSE Malthus",
-    f"{np.sqrt(mse_mal):,.2f} juta"
-)
-
-
-# ==========================================================
-# 12. GRAFIK PERTUMBUHAN PENDUDUK
-# ==========================================================
-
-bagian = [
-    pd.DataFrame({
-        "Tahun": df["year"],
-        "Populasi": df["pop_juta"],
-        "Seri": "Data Asli"
-    })
-]
-
+# ---- Grafik: data asli vs simulasi Euler (Altair, sudah termasuk dalam Streamlit) ----
+bagian = [pd.DataFrame({"Tahun": df["year"], "Populasi": df["pop_juta"], "Seri": "Data asli"})]
 if model_pilihan in ("Logistik", "Keduanya"):
-
-    bagian.append(
-        pd.DataFrame({
-            "Tahun": tahun0 + t_log,
-            "Populasi": P_log,
-            "Seri": f"Euler Logistik (r={r:.4f}, K={K:.0f})"
-        })
-    )
-
+    bagian.append(pd.DataFrame({"Tahun": tahun0 + t_log, "Populasi": P_log,
+                                "Seri": f"Euler Logistik (r={r:.4f}, K={K:.0f}, h={h})"}))
 if model_pilihan in ("Malthus", "Keduanya"):
-
-    bagian.append(
-        pd.DataFrame({
-            "Tahun": tahun0 + t_mal,
-            "Populasi": P_mal,
-            "Seri": f"Euler Malthus (r={r_mal:.4f})"
-        })
-    )
-
-long_df = pd.concat(
-    bagian,
-    ignore_index=True
-)
+    bagian.append(pd.DataFrame({"Tahun": tahun0 + t_mal, "Populasi": P_mal,
+                                "Seri": f"Euler Malthus (r={r_mal:.4f}, h={h})"}))
+long_df = pd.concat(bagian, ignore_index=True)
 
 dasar = alt.Chart(long_df).encode(
-    x=alt.X(
-        "Tahun:Q",
-        axis=alt.Axis(format="d"),
-        scale=alt.Scale(zero=False)
-    ),
-
-    y=alt.Y(
-        "Populasi:Q",
-        title="Jumlah Penduduk (juta jiwa)",
-        scale=alt.Scale(zero=False)
-    ),
-
-    color=alt.Color(
-        "Seri:N",
-        legend=alt.Legend(
-            orient="bottom",
-            title=None
-        )
-    ),
-
-    tooltip=[
-        "Seri",
-        "Tahun",
-        alt.Tooltip(
-            "Populasi:Q",
-            format=".2f"
-        )
-    ]
+    x=alt.X("Tahun:Q", axis=alt.Axis(format="d"), scale=alt.Scale(zero=False)),
+    y=alt.Y("Populasi:Q", title="Jumlah penduduk (juta jiwa)", scale=alt.Scale(zero=False)),
+    color=alt.Color("Seri:N", legend=alt.Legend(orient="bottom", title=None)),
+    tooltip=["Seri", "Tahun", alt.Tooltip("Populasi:Q", format=".2f")],
 )
+garis = dasar.mark_line(strokeWidth=2.5).transform_filter(alt.datum.Seri != "Data asli")
+titik = dasar.mark_point(filled=True, size=40).transform_filter(alt.datum.Seri == "Data asli")
+st.altair_chart((garis + titik).properties(height=450, title="Data Asli vs Simulasi Metode Euler - Penduduk Indonesia"))
 
-garis = dasar.mark_line(
-    strokeWidth=2.5
-).transform_filter(
-    alt.datum.Seri != "Data Asli"
-)
-
-titik = dasar.mark_point(
-    filled=True,
-    size=40
-).transform_filter(
-    alt.datum.Seri == "Data Asli"
-)
-
-grafik = (
-    garis + titik
-).properties(
-    height=450,
-    title="Data Asli vs Simulasi Metode Euler"
-)
-
-st.altair_chart(
-    grafik,
-    use_container_width=True
-)
-
-
-# ==========================================================
-# 13. TABEL DATA DAN HASIL SIMULASI
-# ==========================================================
-
-with st.expander("📋 Lihat Tabel Data vs Simulasi"):
-
+# ---- Tabel ringkas ----
+with st.expander("Lihat tabel data vs simulasi pada tahun data"):
     tabel = pd.DataFrame({
-
         "Tahun": df["year"],
-
-        "Data Asli (juta)": df["pop_juta"].round(2),
-
-        "Euler Logistik": np.interp(
-            df["t"],
-            t_log,
-            P_log
-        ).round(2),
-
-        "Euler Malthus": np.interp(
-            df["t"],
-            t_mal,
-            P_mal
-        ).round(2)
-
+        "Data (juta)": df["pop_juta"].round(2),
+        "Euler Logistik": np.interp(df["t"], t_log, P_log).round(2),
+        "Euler Malthus": np.interp(df["t"], t_mal, P_mal).round(2),
     })
-
-    st.dataframe(
-        tabel,
-        use_container_width=True
-    )
-
-
-# ==========================================================
-# 14. HASIL PROYEKSI
-# ==========================================================
+    st.dataframe(tabel)
 
 if proyeksi > 0:
-
-    hasil_log = np.interp(
-        durasi_total,
-        t_log,
-        P_log
-    )
-
-    hasil_mal = np.interp(
-        durasi_total,
-        t_mal,
-        P_mal
-    )
-
-    st.subheader("🔮 Hasil Proyeksi Penduduk")
-
-    tahun_proyeksi = tahun0 + durasi_total
-
-    c1, c2 = st.columns(2)
-
-    c1.metric(
-        f"Proyeksi Logistik {int(tahun_proyeksi)}",
-        f"{hasil_log:,.2f} juta jiwa"
-    )
-
-    c2.metric(
-        f"Proyeksi Malthus {int(tahun_proyeksi)}",
-        f"{hasil_mal:,.2f} juta jiwa"
-    )
-
-    st.info(
-        "Hasil proyeksi merupakan simulasi matematis "
-        "berdasarkan model Logistik dan Malthus, "
-        "bukan angka prediksi resmi."
-    )
-
-
-# ==========================================================
-# 15. INFORMASI APLIKASI
-# ==========================================================
-
-st.divider()
-
-st.caption(
-    "TA-09 Praktikum Pemodelan dan Simulasi | "
-    "Simulator Pertumbuhan Penduduk Indonesia | "
-    "Metode Euler"
-)
+    st.info(f"Proyeksi Euler Logistik tahun {int(tahun0 + durasi_total)}: "
+            f"{np.interp(durasi_total, t_log, P_log):,.1f} juta jiwa. "
+            "Proyeksi hanya ilustrasi model, bukan prediksi resmi.")
