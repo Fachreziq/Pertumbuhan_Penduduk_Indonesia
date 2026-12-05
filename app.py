@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import altair as alt
 import streamlit as st
+from pathlib import Path
 
 st.set_page_config(page_title="Simulator Penduduk Indonesia (Euler)", layout="wide")
 
@@ -61,6 +62,17 @@ def hitung_mse(t_sim, y_sim, t_data, y_data):
 # ----------------------------------------------------------------------
 # 4. LOAD DATA
 # ----------------------------------------------------------------------
+def cari_file_csv():
+    """Cari dataset di folder app.py (nama bebas, huruf besar/kecil tidak masalah)."""
+    folder = Path(__file__).resolve().parent
+    csvs = sorted(folder.glob("*.csv")) + sorted(folder.glob("*.CSV"))
+    for kunci in ("dataset", "population", "penduduk"):
+        for f in csvs:
+            if kunci in f.name.lower():
+                return f
+    return csvs[0] if csvs else None
+
+
 @st.cache_data
 def load_data(path="dataset.csv"):
     """Baca dataset dengan toleran terhadap nama kolom (huruf besar/kecil, spasi)
@@ -120,12 +132,18 @@ def cari_parameter_terbaik(t_data, p_data):
 st.title("Simulator Pertumbuhan Penduduk Indonesia (1960-2017)")
 st.caption("Metode Euler untuk model Logistik dan Malthus | Praktikum Pemodelan dan Simulasi - TA-09")
 
+file_data = cari_file_csv()
+if file_data is None:
+    st.warning("dataset.csv tidak ditemukan di folder aplikasi. Unggah file CSV data Indonesia "
+               "(kolom: year, count) di bawah ini, atau tambahkan dataset.csv ke root repositori GitHub.")
+    file_data = st.file_uploader("Unggah dataset (CSV)", type="csv")
+    if file_data is None:
+        folder = Path(__file__).resolve().parent
+        st.caption("File yang terlihat di folder aplikasi: " + ", ".join(sorted(p.name for p in folder.iterdir())))
+        st.stop()
+
 try:
-    df = load_data()
-except FileNotFoundError:
-    st.error("File dataset.csv tidak ditemukan. Jalankan notebook dahulu atau letakkan "
-             "dataset.csv (kolom: year, count) satu folder dengan app.py.")
-    st.stop()
+    df = load_data(file_data)
 except ValueError as e:
     st.error(f"Dataset tidak bisa dibaca: {e}")
     st.stop()
